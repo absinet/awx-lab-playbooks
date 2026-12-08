@@ -7,12 +7,12 @@
     execute_remediation: false
     
     # Remote staging path on managed hosts
-    remote_script_path: "/tmp/emudhra_remediator.sh"
+    remote_script_path: "/tmp/emudra_remedy.sh"
 
   tasks:
     - name: Copy eMudhra remediator script from project repo to remote hosts
       ansible.builtin.copy:
-        src: "{{ playbook_dir }}/emudhra_remediator.sh"
+        src: "{{ playbook_dir }}/emudra_remedy.sh"
         dest: "{{ remote_script_path }}"
         owner: root
         group: root
