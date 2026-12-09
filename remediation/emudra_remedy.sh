@@ -2,7 +2,7 @@
 #
 # emudhra_remediator.sh - Ubuntu eMudhra / emSign Certificate Scanner & Stripper
 #
-# Ifthikhar Barrie, Senior Infrasructyre Engineer, ABS UNIX
+# Ifthikhar Barrie, Senior Infrastructure Engineer, ABS UNIX
 #
 # Default Mode: Scans and prints findings (Server Name/IP, Location, File Name).
 # Execute Mode (-x): Backs up affected files to a tar.gz archive in /var/tmp,
