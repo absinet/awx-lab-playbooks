@@ -3,57 +3,34 @@
   hosts: all
   become: true
   vars:
-    # Set default execution mode (can be overridden by AWX Extra Vars or Survey)
+    # Override with AWX Extra Vars or a Survey
     execute_remediation: false
-    
-    # Remote staging path on managed hosts
     remote_script_path: "/tmp/emudra_remedy.sh"
 
   tasks:
-    - name: Copy eMudhra remediator script from project repo to remote hosts
-      ansible.builtin.copy:
-        src: "{{ playbook_dir }}/emudra_remedy.sh"
-        dest: "{{ remote_script_path }}"
-        owner: root
-        group: root
-        mode: '0755'
+    - name: Run eMudhra script and always clean up
+      block:
+        - name: Copy remediator script to remote host
+          ansible.builtin.copy:
+            src: "{{ playbook_dir }}/emudra_remedy.sh"
+            dest: "{{ remote_script_path }}"
+            owner: root
+            group: root
+            mode: '0755'
 
-    - name: Execute eMudhra script in Scan Mode
-      ansible.builtin.command: "{{ remote_script_path }}"
-      register: scan_output
-      changed_when: false
-      when: not (execute_remediation | bool)
+        # One task for both modes, so a skipped task can't overwrite the result
+        - name: Execute eMudhra script
+          ansible.builtin.command: >-
+            {{ remote_script_path }}{{ ' -x' if execute_remediation | bool else '' }}
+          register: script_result
+          changed_when: "'Remediation complete' in script_result.stdout"
 
-    - name: Execute eMudhra script in Remediation Mode (-x)
-      ansible.builtin.command: "{{ remote_script_path }} -x"
-      register: scan_output
-      changed_when: "'Remediation complete' in scan_output.stdout"
-      when: execute_remediation | bool
+        - name: Display output (includes backup and restore paths after -x)
+          ansible.builtin.debug:
+            var: script_result.stdout_lines
 
-    - name: Display Scan / Remediation Output Table in AWX Job Log
-      ansible.builtin.debug:
-        msg: "{{ scan_output.stdout_lines }}"
-
-    - name: Find generated /var/tmp backup archives on remote host
-      ansible.builtin.find:
-        paths: "/var/tmp"
-        patterns: "emudhra_cleanup_*"
-        file_type: directory
-      register: found_backup_dirs
-      when: execute_remediation | bool
-
-    - name: Expose backout procedure and backup path in AWX summary
-      ansible.builtin.debug:
-        msg:
-          - "Backup directory created on managed host: {{ item.path }}"
-          - "Tar archive: {{ item.path }}/emudhra_certs_backup.tar.gz"
-          - "Restore procedure: {{ item.path }}/RESTORE_PROCEDURE.txt"
-      loop: "{{ found_backup_dirs.files | default([]) }}"
-      when: 
-        - execute_remediation | bool
-        - found_backup_dirs.matched > 0
-
-    - name: Remove temporary script from managed node
-      ansible.builtin.file:
-        path: "{{ remote_script_path }}"
-        state: absent
+      always:
+        - name: Remove temporary script from managed node
+          ansible.builtin.file:
+            path: "{{ remote_script_path }}"
+            state: absent

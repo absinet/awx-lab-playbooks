@@ -98,6 +98,42 @@ check_cert_block() {
     return 1
 }
 
+CA_CONF="/etc/ca-certificates.conf"
+CA_SOURCE_DIR="/usr/share/ca-certificates"
+CA_BUNDLE="/etc/ssl/certs/ca-certificates.crt"
+
+# Print each PEM certificate in a file, NUL-terminated
+split_certs() {
+    local line block="" inside=false
+    while IFS= read -r line || [[ -n "$line" ]]; do
+        line="${line%$'\r'}"
+        [[ "$line" == *"-----BEGIN CERTIFICATE-----"* ]] && { inside=true; block=""; }
+        [[ "$inside" == true ]] && block+="$line"$'\n'
+        if [[ "$inside" == true && "$line" == *"-----END CERTIFICATE-----"* ]]; then
+            printf '%s\0' "$block"
+            inside=false
+        fi
+    done < "$1"
+}
+
+# Copy a file minus matching certificates; keys and other text are kept
+strip_certs() {
+    local line block="" inside=false
+    while IFS= read -r line || [[ -n "$line" ]]; do
+        [[ "$line" == *"-----BEGIN CERTIFICATE-----"* ]] && { inside=true; block=""; }
+        if [[ "$inside" == false ]]; then
+            printf '%s\n' "$line"
+            continue
+        fi
+        block+="${line%$'\r'}"$'\n'
+        if [[ "$line" == *"-----END CERTIFICATE-----"* ]]; then
+            check_cert_block "$block" || printf '%s' "$block"
+            inside=false
+        fi
+    done < "$1"
+    [[ "$inside" == false ]] || printf '%s' "$block"
+}
+
 # Main script logic
 main() {
     local affected_files=()
@@ -113,16 +149,21 @@ main() {
         while IFS= read -r -d '' file; do
             # Skip symlinks to avoid duplicate reporting/deletion of target files
             [[ -L "$file" ]] && continue
+
+            # Skip CA files already disabled in ca-certificates.conf
+            if [[ "$file" == "$CA_SOURCE_DIR"/* ]] && grep -qxF "!${file#"$CA_SOURCE_DIR"/}" "$CA_CONF" 2>/dev/null; then
+                continue
+            fi
             
             local has_weak_cert=false
             
             # Read cert blocks inside PEM file
-            while read -r -d '' cert_block; do
-                if [[ -n "$cert_block" ]] && check_cert_block "$cert_block"; then
+            while IFS= read -r -d '' cert_block; do
+                if check_cert_block "$cert_block"; then
                     has_weak_cert=true
                     break
                 fi
-            done < <(awk '/-----BEGIN CERTIFICATE-----/{flag=1; cert=""} flag{cert=cert $0 "\n"} /-----END CERTIFICATE-----/{flag=0; print cert}' "$file" | tr '\n' '\n' | sed 's/-----END CERTIFICATE-----/&===/' | tr '===' '\000')
+            done < <(split_certs "$file")
 
             if [[ "$has_weak_cert" == true ]]; then
                 affected_files+=("$file")
@@ -148,7 +189,9 @@ main() {
         mkdir -p "$BACKUP_DIR"
         
         # 1. Create Archive of affected files inside /var/tmp
-        tar -czf "$TAR_FILE" "${affected_files[@]}" 2>/dev/null
+        local backup_files=("${affected_files[@]}")
+        [[ -f "$CA_CONF" ]] && backup_files+=("$CA_CONF")
+        tar -czf "$TAR_FILE" "${backup_files[@]}"
         echo "[+] Backup created successfully at: $TAR_FILE"
 
         # 2. Write Backout Procedure Document in /var/tmp directory
@@ -182,22 +225,27 @@ RESTORATION INSTRUCTIONS:
 EOF
         echo "[+] Backout procedure written to: $BACKOUT_FILE"
 
-        # 3. Strip weak eMudhra certificates from affected files
+        # 3. Remove the certificates
         for file in "${affected_files[@]}"; do
+            # The system bundle is generated; step 4 rebuilds it
+            [[ "$file" == "$CA_BUNDLE" ]] && continue
+
+            # Distro CAs: disable, so package upgrades don't re-enable them
+            if [[ "$file" == "$CA_SOURCE_DIR"/* ]]; then
+                local entry="${file#"$CA_SOURCE_DIR"/}"
+                if grep -qxF "$entry" "$CA_CONF"; then
+                    ENTRY="$entry" awk '$0 == ENVIRON["ENTRY"] {$0 = "!" $0} {print}' "$CA_CONF" > "$BACKUP_DIR/ca.conf.new"
+                    cat "$BACKUP_DIR/ca.conf.new" > "$CA_CONF"
+                    rm -f "$BACKUP_DIR/ca.conf.new"
+                    echo "[+] Disabled in $CA_CONF: $entry"
+                    continue
+                fi
+            fi
+
             local tmp_out
             tmp_out=$(mktemp)
-            
-            awk '/-----BEGIN CERTIFICATE-----/{flag=1; cert=""} flag{cert=cert $0 "\n"} /-----END CERTIFICATE-----/{flag=0; print cert}' "$file" | \
-            while read -r -d '' cert_block; do
-                if [[ -n "$cert_block" ]]; then
-                    if ! check_cert_block "$cert_block"; then
-                        echo "$cert_block" >> "$tmp_out"
-                    fi
-                fi
-            done
-            
-            # Replace file if stripped content exists, otherwise truncate/remove file
-            if [[ -s "$tmp_out" ]]; then
+            strip_certs "$file" > "$tmp_out"
+            if grep -q '[^[:space:]]' "$tmp_out"; then
                 cat "$tmp_out" > "$file"
             else
                 rm -f "$file"
@@ -205,12 +253,12 @@ EOF
             rm -f "$tmp_out"
         done
 
-        # 4. Refresh Ubuntu CA store
+        # 4. Rebuild the Ubuntu CA store (a failure here fails the job)
         if command -v update-ca-certificates &>/dev/null; then
             echo "[+] Updating system CA certificates..."
-            update-ca-certificates --fresh >/dev/null 2>&1 || true
+            update-ca-certificates --fresh >/dev/null
         fi
-        
+
         echo -e "\n[+] Remediation complete! All eMudhra fingerprints removed."
     else
         echo -e "\n[i] Run mode: SCAN ONLY. Use '-x' flag to execute backup and removal."
