@@ -5,7 +5,7 @@
 # VM snapshots are taken manually in VirtualBox before running this job.
 
 - name: Patch ABS lab Ubuntu hosts
-  hosts: all
+  hosts: abs_lab
   serial: 1                      # one host at a time
   become: true
   gather_facts: true
@@ -24,10 +24,27 @@
       changed_when: false
       timeout: 600
 
+    - name: Repair - finish any interrupted dpkg configuration
+      ansible.builtin.command: dpkg --configure -a
+      environment:
+        DEBIAN_FRONTEND: noninteractive
+      register: dpkg_repair
+      changed_when: dpkg_repair.stdout | length > 0
+
     - name: Update apt cache
       ansible.builtin.apt:
         update_cache: true
         cache_valid_time: 3600
+
+    - name: Repair - fix broken / unmet package dependencies
+      ansible.builtin.command: >
+        apt-get -f install -y
+        -o Dpkg::Options::=--force-confdef
+        -o Dpkg::Options::=--force-confold
+      environment:
+        DEBIAN_FRONTEND: noninteractive
+      register: apt_fix
+      changed_when: "'0 upgraded, 0 newly installed, 0 to remove' not in apt_fix.stdout"
 
     - name: List upgradable packages
       ansible.builtin.command: apt list --upgradable
