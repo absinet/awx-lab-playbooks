@@ -1,4 +1,7 @@
 ---
+# Ifthikhar Brrie, Senior Infrastructure Engineer, ABS 
+# This playbook is designed to test the Ansible setup on all hosts in the inventory. 
+#It gathers facts about the operating system and confirms that sudo privileges are working correctly.
 - name: Test playbook
   hosts: all
   gather_facts: true
